@@ -112,7 +112,7 @@ export function moveFace(mv: number): number {
   return (mv / 3) | 0;
 }
 export function moveCost(mv: number): number {
-  return mv % 3 === 1 ? 2 : 1; // QTM: 180 度算 2 步
+  return 1; // HTM: 任意面转 (含180) 算 1 步 —— 与官方计分口径一致
 }
 const FACE_NAMES = ["U", "R", "F", "D", "L", "B"];
 export function moveName(mv: number): string {
@@ -394,6 +394,7 @@ let PRUNE_FS: Uint8Array;
 let PRUNE_CS: Uint8Array;
 let PRUNE_ES: Uint8Array;
 let PRUNE_CP: Uint8Array;
+let PRUNE_TF: Uint8Array;
 let SLICE_GOAL = 494;
 let tablesReady = false;
 
@@ -420,61 +421,49 @@ function buildPrunePairQTM(
   moveB: Uint16Array, nB: number,
   moves: number[], goalIdx: number
 ): Uint8Array {
+  // HTM 单位成本: BFS 分层即精确距离
   const dist = new Uint8Array(nA * nB).fill(0xff);
-  const MAXD = 48;
-  const buckets: number[][] = [];
-  for (let i = 0; i <= MAXD; i++) buckets.push([]);
+  const queue = new Int32Array(nA * nB);
+  let qh = 0, qt = 0;
   dist[goalIdx] = 0;
-  buckets[0].push(goalIdx);
-  for (let d = 0; d <= MAXD; d++) {
-    const bucket = buckets[d];
-    while (bucket.length > 0) {
-      const cur = bucket.pop() as number;
-      if (dist[cur] !== d) continue;
-      const a = (cur / nB) | 0;
-      const b = cur - a * nB;
-      const aBase = a * 18;
-      const bBase = b * 18;
-      for (let k = 0; k < moves.length; k++) {
-        const mv = moves[k];
-        const nd = d + moveCost(mv);
-        if (nd > MAXD) continue;
-        const nidx = moveA[aBase + mv] * nB + moveB[bBase + mv];
-        if (nd < dist[nidx]) {
-          dist[nidx] = nd;
-          buckets[nd].push(nidx);
-        }
+  queue[qt++] = goalIdx;
+  while (qh < qt) {
+    const cur = queue[qh++];
+    const a = (cur / nB) | 0;
+    const b = cur - a * nB;
+    const d = dist[cur] + 1;
+    const aBase = a * 18;
+    const bBase = b * 18;
+    for (let k = 0; k < moves.length; k++) {
+      const mv = moves[k];
+      const nidx = moveA[aBase + mv] * nB + moveB[bBase + mv];
+      if (dist[nidx] === 0xff) {
+        dist[nidx] = d;
+        queue[qt++] = nidx;
       }
     }
   }
   return dist;
 }
 
-// 单坐标 QTM 距离表 (Dial)
+// 单坐标 HTM 距离表 (BFS)
 function buildPruneSingleQTM(
   moveT: Uint16Array, n: number, moves: number[], goal: number
 ): Uint8Array {
   const dist = new Uint8Array(n).fill(0xff);
-  const MAXD = 48;
-  const buckets: number[][] = [];
-  for (let i = 0; i <= MAXD; i++) buckets.push([]);
+  const queue = new Int32Array(n);
+  let qh = 0, qt = 0;
   dist[goal] = 0;
-  buckets[0].push(goal);
-  for (let d = 0; d <= MAXD; d++) {
-    const bucket = buckets[d];
-    while (bucket.length > 0) {
-      const cur = bucket.pop() as number;
-      if (dist[cur] !== d) continue;
-      const base = cur * 18;
-      for (let k = 0; k < moves.length; k++) {
-        const mv = moves[k];
-        const nd = d + moveCost(mv);
-        if (nd > MAXD) continue;
-        const nidx = moveT[base + mv];
-        if (nd < dist[nidx]) {
-          dist[nidx] = nd;
-          buckets[nd].push(nidx);
-        }
+  queue[qt++] = goal;
+  while (qh < qt) {
+    const cur = queue[qh++];
+    const d = dist[cur] + 1;
+    const base = cur * 18;
+    for (let k = 0; k < moves.length; k++) {
+      const nidx = moveT[base + moves[k]];
+      if (dist[nidx] === 0xff) {
+        dist[nidx] = d;
+        queue[qt++] = nidx;
       }
     }
   }
@@ -500,6 +489,7 @@ export function initTables(): void {
   PRUNE_CS = buildPrunePairQTM(CPERM_MOVE, N_CPERM, SLICEPERM_MOVE, N_SLICEPERM, P2_MOVES, 0);
   PRUNE_ES = buildPrunePairQTM(EPERM_MOVE, N_EPERM, SLICEPERM_MOVE, N_SLICEPERM, P2_MOVES, 0);
   PRUNE_CP = buildPruneSingleQTM(CPERM_MOVE, N_CPERM, ALL_MOVES, 0);
+  PRUNE_TF = buildPrunePairQTM(TWIST_MOVE, N_TWIST, FLIP_MOVE, N_FLIP, ALL_MOVES, 0);
   tablesReady = true;
 }
 
@@ -560,7 +550,9 @@ function enumeratePhase1(
       const nsl = SLICE_MOVE[sl * 18 + mv];
       const h1 = PRUNE_TS[ntw * N_SLICE + nsl];
       const h2 = PRUNE_FS[nfl * N_SLICE + nsl];
-      if (ng + (h1 > h2 ? h1 : h2) > bound) continue;
+      const h3 = PRUNE_TF[ntw * N_FLIP + nfl];
+      const hh = h1 > h2 ? (h1 > h3 ? h1 : h3) : (h2 > h3 ? h2 : h3);
+      if (ng + hh > bound) continue;
       moves.push(mv);
       dfs(ntw, nfl, nsl, ng, f);
       moves.pop();
@@ -589,8 +581,8 @@ for (let i = 0; i < 40; i++) {
 }
 function phase2BnB(
   cp0: number, ep0: number, sp0: number, bound: number, nodeCap: number, budget: Budget
-): { moves: number[]; qtm: number } | "over" | "cap" {
-  if (cp0 === 0 && ep0 === 0 && sp0 === 0) return { moves: [], qtm: 0 };
+): { moves: number[]; qtm: number; optimal: boolean } | "over" | "cap" {
+  if (cp0 === 0 && ep0 === 0 && sp0 === 0) return { moves: [], qtm: 0, optimal: true };
   const lb = Math.max(PRUNE_CS[cp0 * N_SLICEPERM + sp0], PRUNE_ES[ep0 * N_SLICEPERM + sp0]);
   if (lb >= 0xfe) return "cap";
   if (lb > bound) return "over";
@@ -598,7 +590,7 @@ function phase2BnB(
   let nodes = 0;
   let aborted = false;
 
-  function dfs(cp: number, ep: number, sp: number, g: number, lastFace: number, depth: number): boolean {
+  function dfs(cp: number, ep: number, sp: number, g: number, lastFace: number, depth: number, limit: number): boolean {
     if (cp === 0 && ep === 0 && sp === 0) return true;
     nodes++;
     if (nodes > nodeCap || budget.nodes + nodes > NODE_TOTAL_BUDGET) {
@@ -613,12 +605,12 @@ function phase2BnB(
       if (f === lastFace) continue;
       if (lastFace >= 0 && opposite(f, lastFace) && f < lastFace) continue;
       const ng = g + moveCost(mv);
-      if (ng > bound) continue;
+      if (ng > limit) continue;
       const ncp = CPERM_MOVE[cp * 18 + mv];
       const nep = EPERM_MOVE[ep * 18 + mv];
       const nsp = SLICEPERM_MOVE[sp * 18 + mv];
       const nh = Math.max(PRUNE_CS[ncp * N_SLICEPERM + nsp], PRUNE_ES[nep * N_SLICEPERM + nsp]);
-      if (ng + nh > bound) continue;
+      if (ng + nh > limit) continue;
       sc.mv[nChild] = mv;
       sc.key[nChild] = (ng + nh) * 32 + mv;
       sc.cp[nChild] = ncp;
@@ -649,7 +641,7 @@ function phase2BnB(
     }
     for (let i = 0; i < nChild; i++) {
       path.push(sc.mv[i]);
-      if (dfs(sc.cp[i], sc.ep[i], sc.sp[i], g + moveCost(sc.mv[i]), moveFace(sc.mv[i]), depth + 1)) {
+      if (dfs(sc.cp[i], sc.ep[i], sc.sp[i], g + moveCost(sc.mv[i]), moveFace(sc.mv[i]), depth + 1, limit)) {
         return true;
       }
       path.pop();
@@ -658,10 +650,33 @@ function phase2BnB(
     return false;
   }
 
-  const ok = dfs(cp0, ep0, sp0, 0, -1, 0);
+  // 迭代收紧: 找到一解后以 q-1 为新上限重搜, 直到证否 (最优) 或节点耗尽
+  let bestFound: { moves: number[]; qtm: number } | null = null;
+  let limit = bound;
+  for (;;) {
+    aborted = false;
+    path.length = 0;
+    const ok = dfs(cp0, ep0, sp0, 0, -1, 0, limit);
+    if (ok) {
+      const q = qtmOf(path);
+      bestFound = { moves: path.slice(), qtm: q };
+      if (q <= lb) break;
+      limit = q - 1;
+      if (limit < lb) break;
+      continue;
+    }
+    budget.nodes += nodes;
+    if (aborted) {
+      return bestFound !== null
+        ? { moves: bestFound.moves, qtm: bestFound.qtm, optimal: false }
+        : "cap";
+    }
+    return bestFound !== null
+      ? { moves: bestFound.moves, qtm: bestFound.qtm, optimal: true }
+      : "over";
+  }
   budget.nodes += nodes;
-  if (ok) return { moves: path.slice(), qtm: qtmOf(path) };
-  return aborted ? "cap" : "over";
+  return { moves: bestFound.moves, qtm: bestFound.qtm, optimal: true };
 }
 
 // 单个变体 (已变换到标准朝向的 cubie) 上的两阶段求解
@@ -671,9 +686,9 @@ function solveVariant(base: Cubie, budget: Budget): VariantResult | null {
   const tw = getTwist(base);
   const fl = getFlip(base);
   const sl = getSlice(base);
-  const lb1 = Math.max(PRUNE_TS[tw * N_SLICE + sl], PRUNE_FS[fl * N_SLICE + sl]);
+  const lb1 = Math.max(PRUNE_TS[tw * N_SLICE + sl], PRUNE_FS[fl * N_SLICE + sl], PRUNE_TF[tw * N_FLIP + fl]);
   if (lb1 >= budget.bestQtm) return null;
-  type MemoE = { qtm: number; moves: number[] } | { failBound: number };
+  type MemoE = { qtm: number; moves: number[]; optimal: boolean } | { failBound: number } | { capAt: number };
   const memo = new Map<string, MemoE>();
   let best: VariantResult | null = null;
   const effBest = (): number =>
@@ -701,14 +716,19 @@ function solveVariant(base: Cubie, budget: Budget): VariantResult | null {
       if (maxP2 < e.lb2) continue;
       let p2: { moves: number[]; qtm: number } | null = null;
       const prev = memo.get(e.key);
+      let needSearch = false;
       if (prev !== undefined && "qtm" in prev) {
         if (prev.qtm <= maxP2) p2 = prev;
-        else continue;
-      } else if (prev !== undefined && prev.failBound === -2) {
-        continue;
-      } else if (prev !== undefined && prev.failBound >= maxP2) {
-        continue;
+        else if (prev.optimal) needSearch = false; // 已证最优且仍超上限: 无更短解
+        else needSearch = true; // 有解但未证最优, 用更紧上限重搜
+      } else if (prev !== undefined && "failBound" in prev) {
+        if (prev.failBound < maxP2) needSearch = true;
+      } else if (prev !== undefined && "capAt" in prev) {
+        if (prev.capAt < maxP2) needSearch = true; // 之前在更小上限被截断, 允许重试
       } else {
+        needSearch = true;
+      }
+      if (needSearch) {
         if (budget.candidates >= CAND_TOTAL_BUDGET && best !== null) break;
         if (budget.candidates - variantCandStart >= CAND_PER_VARIANT && best !== null) break;
         budget.candidates++;
@@ -718,7 +738,7 @@ function solveVariant(base: Cubie, budget: Budget): VariantResult | null {
           continue;
         }
         if (r === "cap") {
-          memo.set(e.key, { failBound: -2 });
+          if (prev === undefined || !("qtm" in prev)) memo.set(e.key, { capAt: maxP2 });
           continue;
         }
         memo.set(e.key, r);
@@ -745,6 +765,8 @@ function hFull(tw: number, fl: number, sl: number, cp: number): number {
   if (h2 > h) h = h2;
   const h4 = PRUNE_CP[cp];
   if (h4 > h) h = h4;
+  const h5 = PRUNE_TF[tw * N_FLIP + fl];
+  if (h5 > h) h = h5;
   return h;
 }
 
