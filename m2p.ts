@@ -1117,6 +1117,12 @@ export class M2PSearch {
   // 与历史行为逐字一致）。深搜时按近优解的典型 (length1, depth2) 分布
   // 重排，使可能的命中点提前；集合不变，完备性与确定性不受影响。
   length1Order: Int32Array | null = null;
+  // [sprint5 lab] 分片与记录钩子（默认值与生产行为逐字一致，仅供离线扫描/测量）
+  shardLength1 = -1; // >=0 时 search() 只跑该 length1
+  shardUrf = -1; // >=0 时只跑该 urfIdx
+  shardPre = -2; // -2 不限；-1 仅直达分支（无 preMove）；0..17 仅首个 preMove 等于该值
+  urfOrder: Int32Array | null = null; // search() 的 urf 迭代顺序（null=0..5 升序）
+  hitLog: { l1: number; urf: number; len: number; nodes: number; probe: number }[] = [];
 
   constructor() {
     for (let i = 0; i < 21; i++) {
@@ -1162,6 +1168,132 @@ export class M2PSearch {
     this.fPrun[slot] = prun;
     this.fTwc[slot] = twc; this.fFlc[slot] = flc;
     return prun <= depth;
+  }
+
+  // [sprint6] fillRootFlat 的返回值版：根坐标以普通数值返回（不写 f* 槽位），
+  // 计算口径与 fillRootFlat 逐项一致；prun>depth 时返回 null（与 fillRootFlat
+  // 返回 false 等价，此时原版也不会进入 phase1）。
+  rootFlatVals(cc: Cubie, depth: number): [number, number, number, number, number, number] | null {
+    const tw = getTwistSym(cc);
+    const fl = getFlipSym(cc);
+    const tsym = tw & 7;
+    const twist = tw >> 3;
+    let prun = prunAt(TwistFlipPrun, twist * 2048 + FlipS2RFF[fl ^ tsym]);
+    if (prun > depth) return null;
+    const fsym = fl & 7;
+    const flip = fl >> 3;
+    const slice = getUDSlice(cc);
+    prun = Math.max(prun, Math.max(
+      prunAt(UDSliceTwistPrun, twist * N_SLICE + SliceConjF[slice * 8 + tsym]),
+      prunAt(UDSliceFlipPrun, flip * N_SLICE + SliceConjF[slice * 8 + fsym])));
+    if (prun > depth) return null;
+    const pc = identityCubie();
+    cornConjugate(cc, 1, pc);
+    edgeConjugate(cc, 1, pc);
+    const twc = getTwistSym(pc);
+    const flc = getFlipSym(pc);
+    prun = Math.max(prun,
+      prunAt(TwistFlipPrun, (twc >> 3) * 2048 + FlipS2RFF[flc ^ (twc & 7)]));
+    if (prun > depth) return null;
+    return [slice, tw, fl, prun, twc, flc];
+  }
+
+  // [sprint6] phase1 的参数传递版：父状态（slice/打包 twist/打包 flip/共轭打包
+  // 坐标/prun）经参数下传，不再经 f* 实例数组中转。遍历顺序、剪枝门控
+  // （ST→SF→TF 早退、prunC 的 break/continue）、回溯语义与 phase1 逐项等价：
+  // 原版子状态写 slot=maxl、父状态在 slot=maxl+1 且在子调用期间不被改写，
+  // 故按值传递与原版读写等价。fPrun[slot] 即传入的 pPrun（根为 fillRootFlat
+  // 存入值、子为父算出的 prun，均不含 prunC，与原版存入值一致）。
+  phase1Fast(ssym: number, maxl: number, lm: number,
+             pSlice: number, pTwistP: number, pFlipP: number,
+             pTwc: number, pFlc: number, pPrun: number): number {
+    this.nodes++;
+    if (this.nodeLimit > 0 && this.nodes > this.nodeLimit) throw new Error("nodeLimit");
+    if (pPrun === 0 && maxl < 5) {
+      if (this.allowShorter || maxl === 0) {
+        this.depth1 -= maxl;
+        const ret = this.initPhase2Pre();
+        this.depth1 += maxl;
+        return ret;
+      } else {
+        return 1;
+      }
+    }
+    const slBase = pSlice * 18;
+    const twBase = pTwistP * 18;
+    const flBase = pFlipP * 18;
+    const twcBase = pTwc * 18;
+    const flcBase = pFlc * 18;
+    const pTsym = pTwistP & 7;
+    const pFsym = pFlipP & 7;
+    const skipMoves = SkipMovesF[ssym];
+    for (let axis = 0; axis < 18; axis += 3) {
+      if (axis === lm || axis === lm - 9) continue;
+      for (let power = 0; power < 3; power++) {
+        const m = axis + power;
+        if (skipMoves !== 0 && (skipMoves & (1 << m)) !== 0) continue;
+        const slice1 = SliceMoveF[slBase + m];
+        const tw1 = TwistTransF[twBase + m];
+        const tsym1 = (tw1 & 7) ^ pTsym;
+        const twist1 = tw1 >> 3;
+        const scBase = slice1 * 8;
+        let prun = SliceTwistPrunB[twist1 * N_SLICE + SliceConjF[scBase + tsym1]];
+        if (prun > maxl) break;
+        const fl1 = FlipTransF[flBase + m];
+        const fsym1 = (fl1 & 7) ^ pFsym;
+        const flip1 = fl1 >> 3;
+        const prunSF = SliceFlipPrunB[flip1 * N_SLICE + SliceConjF[scBase + fsym1]];
+        if (prunSF > maxl) break;
+        if (prunSF > prun) prun = prunSF;
+        const prunTF = TwistFlipPrunB[twist1 * 2048 + FlipS2RFF[(flip1 << 3) | (fsym1 ^ tsym1)]];
+        if (prunTF > maxl) break;
+        if (prunTF > prun) prun = prunTF;
+        if (prun === maxl) continue;
+        const flc1 = ConjFlipTransF[flcBase + m];
+        const twc1 = ConjTwistTransF[twcBase + m];
+        const prunC = TwistFlipPrunB[(twc1 >> 3) * 2048 + FlipS2RFF[flc1 ^ (twc1 & 7)]];
+        if (prunC > maxl) break;
+        else if (prunC === maxl) continue;
+        this.move[this.depth1 - maxl] = m;
+        this.valid1 = Math.min(this.valid1, this.depth1 - maxl);
+        const ret = this.phase1Fast(ssym & MoveCubeSymLowF[m], maxl - 1, axis,
+          slice1, (twist1 << 3) | tsym1, (flip1 << 3) | fsym1, twc1, flc1, prun);
+        if (ret === 0) return 0;
+        else if (ret >= 2) break;
+      }
+    }
+    return 1;
+  }
+
+  // [sprint5 lab] 计算某 (urf 帧, 首个 preMove) 块的根剪枝值（不搜索）：
+  // 与 phase1PreMoves 在该块入口对 fillRootFlat 的调用逐项同口径（pre<0 为直达块）。
+  probeRootPrun(urf: number, pre: number, depth1: number): number {
+    let cc = this.urfCubieCube[urf];
+    if (pre >= 0) {
+      const tmp = identityCubie();
+      cornMult(MoveCube[pre], cc, tmp);
+      edgeMult(MoveCube[pre], cc, tmp);
+      cc = tmp;
+    }
+    const tw = getTwistSym(cc);
+    const fl = getFlipSym(cc);
+    const tsym = tw & 7;
+    const twist = tw >> 3;
+    let prun = prunAt(TwistFlipPrun, twist * 2048 + FlipS2RFF[fl ^ tsym]);
+    const fsym = fl & 7;
+    const flip = fl >> 3;
+    const slice = getUDSlice(cc);
+    prun = Math.max(prun, Math.max(
+      prunAt(UDSliceTwistPrun, twist * N_SLICE + SliceConjF[slice * 8 + tsym]),
+      prunAt(UDSliceFlipPrun, flip * N_SLICE + SliceConjF[slice * 8 + fsym])));
+    const pc = identityCubie();
+    cornConjugate(cc, 1, pc);
+    edgeConjugate(cc, 1, pc);
+    const twc = getTwistSym(pc);
+    const flc = getFlipSym(pc);
+    prun = Math.max(prun,
+      prunAt(TwistFlipPrun, (twc >> 3) * 2048 + FlipS2RFF[flc ^ (twc & 7)]));
+    return prun;
   }
 
   initSearch(): void {
@@ -1235,14 +1367,19 @@ export class M2PSearch {
   }
 
   protected phase1PreMoves(maxl: number, lm: number, cc: Cubie, ssym: number): number {
+    const topLevel = maxl === this.maxPreMoves; // [sprint5 lab] 分片钩子用
     this.preMoveLen = this.maxPreMoves - maxl;
     if (this.preMoveLen === 0 || (((0x36fb7 >> lm) & 1) === 0)) {
-      this.depth1 = this.length1 - this.preMoveLen;
-      this.phase1Cubie[0] = copyCubie(cc);
-      this.allowShorter = this.depth1 === MIN_P1LENGTH_PRE && this.preMoveLen !== 0;
-      if (this.fillRootFlat(cc, this.depth1) &&
-          this.phase1(ssym, this.depth1, -1) === 0) {
-        return 0;
+      // [sprint5 lab] shardPre>=0 时跳过顶层直达分支（该分片只含带 preMove 的路径）
+      if (!(topLevel && this.shardPre >= 0)) {
+        this.depth1 = this.length1 - this.preMoveLen;
+        this.phase1Cubie[0] = copyCubie(cc);
+        this.allowShorter = this.depth1 === MIN_P1LENGTH_PRE && this.preMoveLen !== 0;
+        const root = this.rootFlatVals(cc, this.depth1);
+        if (root !== null &&
+            this.phase1Fast(ssym, this.depth1, -1, root[0], root[1], root[2], root[4], root[5], root[3]) === 0) {
+          return 0;
+        }
       }
     }
     if (maxl === 0 || this.preMoveLen + MIN_P1LENGTH_PRE >= this.length1) return 1;
@@ -1250,6 +1387,8 @@ export class M2PSearch {
     if (maxl === 1 || this.preMoveLen + 1 + MIN_P1LENGTH_PRE >= this.length1) skipMoves |= 0x36fb7;
     lm = ((lm / 3) | 0) * 3;
     for (let m = 0; m < 18; m++) {
+      // [sprint5 lab] 顶层按首个 preMove 分片：shardPre=-1 时全部跳过（仅直达分片）
+      if (topLevel && this.shardPre !== -2 && m !== this.shardPre) continue;
       if (m === lm || m === lm - 9 || m === lm + 9) {
         m += 2;
         continue;
@@ -1269,9 +1408,12 @@ export class M2PSearch {
       this.length1 = this.length1Order !== null && oi < this.length1Order.length
         ? this.length1Order[oi]
         : oi;
+      if (this.shardLength1 >= 0 && this.length1 !== this.shardLength1) continue; // [sprint5 lab]
       if (this.length1 >= this.solLen) continue;
       this.maxDep2 = Math.min(MAX_DEPTH2, this.solLen - this.length1 - 1);
-      for (this.urfIdx = 0; this.urfIdx < 6; this.urfIdx++) {
+      for (let uo = 0; uo < 6; uo++) {
+        this.urfIdx = this.urfOrder !== null ? this.urfOrder[uo] : uo; // [sprint5 lab] urfOrder 默认 null 时与原版一致
+        if (this.shardUrf >= 0 && this.urfIdx !== this.shardUrf) continue; // [sprint5 lab]
         if ((this.conjMask & (1 << this.urfIdx)) !== 0) continue;
         if (this.phase1PreMoves(this.maxPreMoves, -30, this.urfCubieCube[this.urfIdx], this.selfSymLow) === 0) {
           return this.curSolution === null ? null : this.curSolution.toMoves();
@@ -1361,6 +1503,8 @@ export class M2PSearch {
       for (let i = 0; i < this.depth1 + depth2; i++) this.curSolution.appendSolMove(this.move[i]);
       for (let i = this.preMoveLen - 1; i >= 0; i--) this.curSolution.appendSolMove(this.preMoves[i]);
       this.solLen = this.curSolution.length;
+      // [sprint5 lab] 记录每次解更新（分片扫描取首条、语料收集取末条）
+      this.hitLog.push({ l1: this.length1, urf: this.urfIdx, len: this.solLen, nodes: this.nodes, probe: this.probe });
     }
     if (depth2 !== this.maxDep2) {
       this.maxDep2 = Math.min(MAX_DEPTH2, this.solLen - this.length1 - 1);
