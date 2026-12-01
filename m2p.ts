@@ -150,13 +150,13 @@ function setVal(v0: number, v: number, isEdge: boolean): number {
 }
 export function getNPerm(arr: number[], n: number, isEdge: boolean): number {
   let idx = 0;
-  const seen = new Array(n).fill(false);
+  let seen = 0;
   for (let i = 0; i < n - 1; i++) {
     const v = getVal(arr[i], isEdge);
     let cnt = 0;
-    for (let j = 0; j < v; j++) if (!seen[j]) cnt++;
+    for (let j = 0; j < v; j++) if (((seen >> j) & 1) === 0) cnt++;
     idx = (n - i) * idx + cnt;
-    seen[v] = true;
+    seen |= 1 << v;
   }
   return idx;
 }
@@ -713,6 +713,103 @@ export const TwistFlipPrun = new Int32Array((N_FLIP * N_TWIST_SYM / 8 | 0) + 1);
 export const MCPermPrun = new Int32Array((N_MPERM * N_PERM_SYM / 8 | 0) + 1);
 export const EPermCCombPPrun = new Int32Array((N_COMB * N_PERM_SYM / 8 | 0) + 1);
 
+// ---------------- 扁平热路径表（与 number[][] 版逐项等价，init 时转换） ----------------
+export const SliceMoveF = new Uint16Array(N_SLICE * 18);
+export const TwistMoveF = new Uint16Array(N_TWIST_SYM * 18);
+export const FlipMoveF = new Uint16Array(N_FLIP_SYM * 18);
+export const SliceConjF = new Uint16Array(N_SLICE * 8);
+export const FlipS2RFF = new Uint16Array(N_FLIP_SYM * 8);
+export const Sym8MoveF = new Uint8Array(18 * 8);
+export const SymMoveF = new Uint8Array(16 * 18);
+export const SymMoveUDF = new Uint8Array(16 * 18);
+export const SymMultF = new Uint8Array(16 * 16);
+export const SymMultInvF = new Uint8Array(16 * 16);
+export const CPermMoveF = new Uint16Array(N_PERM_SYM * 10);
+export const EPermMoveF = new Uint16Array(N_PERM_SYM * 10);
+export const MPermMoveF = new Uint8Array(N_MPERM * 10);
+export const MPermConjF = new Uint8Array(N_MPERM * 16);
+export const CCombPMoveF = new Uint16Array(N_COMB * 10);
+export const CCombPConjF = new Uint8Array(N_COMB * 16);
+export const Perm2CombPF = new Uint16Array(N_PERM_SYM);
+export const PermInvEdgeSymF = new Uint16Array(N_PERM_SYM);
+export const SkipMovesF = new Int32Array(65536);
+export const MoveCubeSymLowF = new Int32Array(18);
+let flatBuilt = false;
+export function buildFlatTables(): void {
+  if (flatBuilt) return;
+  flatBuilt = true;
+  for (let i = 0; i < N_SLICE; i++) {
+    for (let j = 0; j < 18; j++) SliceMoveF[i * 18 + j] = UDSliceMove[i][j];
+    for (let j = 0; j < 8; j++) SliceConjF[i * 8 + j] = UDSliceConj[i][j];
+  }
+  for (let i = 0; i < N_TWIST_SYM; i++) for (let j = 0; j < 18; j++) TwistMoveF[i * 18 + j] = TwistMove[i][j];
+  for (let i = 0; i < N_FLIP_SYM; i++) for (let j = 0; j < 18; j++) FlipMoveF[i * 18 + j] = FlipMove[i][j];
+  for (let i = 0; i < N_FLIP_SYM * 8; i++) FlipS2RFF[i] = FlipS2RF[i];
+  for (let i = 0; i < 18 * 8; i++) Sym8MoveF[i] = Sym8Move[i];
+  for (let s = 0; s < 16; s++) {
+    for (let j = 0; j < 18; j++) { SymMoveF[s * 18 + j] = SymMove[s][j]; SymMoveUDF[s * 18 + j] = SymMoveUD[s][j]; }
+    for (let j = 0; j < 16; j++) { SymMultF[s * 16 + j] = SymMult[s][j]; SymMultInvF[s * 16 + j] = SymMultInv[s][j]; }
+  }
+  for (let i = 0; i < N_PERM_SYM; i++) {
+    for (let j = 0; j < 10; j++) { CPermMoveF[i * 10 + j] = CPermMove[i][j]; EPermMoveF[i * 10 + j] = EPermMove[i][j]; }
+    Perm2CombPF[i] = Perm2CombP[i];
+    PermInvEdgeSymF[i] = PermInvEdgeSym[i];
+  }
+  for (let i = 0; i < N_MPERM; i++) {
+    for (let j = 0; j < 10; j++) MPermMoveF[i * 10 + j] = MPermMove[i][j];
+    for (let j = 0; j < 16; j++) MPermConjF[i * 16 + j] = MPermConj[i][j];
+  }
+  for (let i = 0; i < N_COMB; i++) {
+    for (let j = 0; j < 10; j++) CCombPMoveF[i * 10 + j] = CCombPMove[i][j];
+    for (let j = 0; j < 16; j++) CCombPConjF[i * 16 + j] = CCombPConj[i][j];
+  }
+  for (let i = 0; i < 65536; i++) SkipMovesF[i] = SkipMovesTable[i];
+  for (let i = 0; i < 18; i++) MoveCubeSymLowF[i] = MoveCubeSymLow[i];
+  for (let i = 0; i < SliceTwistPrunB.length; i++) SliceTwistPrunB[i] = (UDSliceTwistPrun[i >> 3] >> ((i & 7) << 2)) & 0xf;
+  for (let i = 0; i < SliceFlipPrunB.length; i++) SliceFlipPrunB[i] = (UDSliceFlipPrun[i >> 3] >> ((i & 7) << 2)) & 0xf;
+  for (let i = 0; i < TwistFlipPrunB.length; i++) TwistFlipPrunB[i] = (TwistFlipPrun[i >> 3] >> ((i & 7) << 2)) & 0xf;
+  for (let i = 0; i < MCPermPrunB.length; i++) MCPermPrunB[i] = (MCPermPrun[i >> 3] >> ((i & 7) << 2)) & 0xf;
+  for (let i = 0; i < EPermCCombPPrunB.length; i++) EPermCCombPPrunB[i] = (EPermCCombPPrun[i >> 3] >> ((i & 7) << 2)) & 0xf;
+  for (let p = 0; p < 2592; p++) {
+    const cls = p >> 3, sym = p & 7;
+    for (let m = 0; m < 18; m++) {
+      TwistTransF[p * 18 + m] = TwistMoveF[cls * 18 + Sym8MoveF[(m << 3) | sym]];
+      const mm = SymMoveF[3 * 18 + m];
+      ConjTwistTransF[p * 18 + m] = TwistMoveF[cls * 18 + Sym8MoveF[(mm << 3) | sym]] ^ sym;
+    }
+  }
+  for (let p = 0; p < 2688; p++) {
+    const cls = p >> 3, sym = p & 7;
+    for (let m = 0; m < 18; m++) {
+      FlipTransF[p * 18 + m] = FlipMoveF[cls * 18 + Sym8MoveF[(m << 3) | sym]];
+      const mm = SymMoveF[3 * 18 + m];
+      ConjFlipTransF[p * 18 + m] = FlipMoveF[cls * 18 + Sym8MoveF[(mm << 3) | sym]] ^ sym;
+    }
+  }
+}
+// 字节版剪枝表（每项 1 字节，热路径单次载入；由半字节表解包，值逐项一致）
+export const SliceTwistPrunB = new Uint8Array(N_SLICE * N_TWIST_SYM);
+export const SliceFlipPrunB = new Uint8Array(N_SLICE * N_FLIP_SYM);
+export const TwistFlipPrunB = new Uint8Array(N_FLIP * N_TWIST_SYM);
+export const MCPermPrunB = new Uint8Array(N_MPERM * N_PERM_SYM);
+export const EPermCCombPPrunB = new Uint8Array(N_COMB * N_PERM_SYM);
+// 合并转移表：以打包坐标 (class<<3|sym) 为键，一级查找完成「对称映射+转动」两步
+// TwistTransF[(twistPacked)*18+m] = TwistMove[twist][Sym8Move[(m<<3)|tsym]]（打包值）
+export const TwistTransF = new Uint16Array(2592 * 18);
+export const FlipTransF = new Uint16Array(2688 * 18);
+export const ConjTwistTransF = new Uint16Array(2592 * 18);
+export const ConjFlipTransF = new Uint16Array(2688 * 18);
+// 内联版剪枝读取（与 getPruning 等价）
+export function prunAt(table: Int32Array, index: number): number {
+  return (table[index >> 3] >> ((index & 7) << 2)) & 0xf;
+}
+// 内联版 getPermSymInv
+export function permSymInvF(idx: number, sym: number, isCorner: boolean): number {
+  let idxi = PermInvEdgeSymF[idx];
+  if (isCorner) idxi ^= (0x00dddd00 >> ((idxi & 0xf) << 1)) & 3;
+  return (idxi & 0xfff0) | SymMultF[(idxi & 0xf) * 16 + sym];
+}
+
 export function setPruning(table: Int32Array, index: number, value: number): void {
   table[index >> 3] ^= value << ((index & 7) << 2);
 }
@@ -854,6 +951,7 @@ export function initM2P(fullInit = true): void {
   initSliceTwistPrun(fullInit);
   initSliceFlipPrun(fullInit);
   initTwistFlipPrun(fullInit);
+  buildFlatTables();
   m2pInitLevel = fullInit ? 2 : 1;
 }
 
@@ -978,6 +1076,15 @@ export const MAX_DEPTH2 = 12;
 
 export class M2PSearch {
   move: number[] = new Array(31).fill(0);
+  // 一阶段热路径扁平栈（按 maxl+1 索引父槽位、maxl 为子槽位；与 Coord 版逐项等价）
+  fSlice = new Uint16Array(26);
+  fTwist = new Uint16Array(26);
+  fTsym = new Uint8Array(26);
+  fFlip = new Uint16Array(26);
+  fFsym = new Uint8Array(26);
+  fPrun = new Uint8Array(26);
+  fTwc = new Uint16Array(26);
+  fFlc = new Uint16Array(26);
   nodeUD: Coord[] = [];
   nodeRL: Coord[] = [];
   nodeFB: Coord[] = [];
@@ -1006,6 +1113,10 @@ export class M2PSearch {
   maxPreMoves = 0;
   nodes = 0; // 统计：搜索节点数（用于预算）
   nodeLimit = 0; // >0 时超限抛错（确定性预算）
+  // 可选：search() 的 length1 迭代顺序（置换数组）。null 时为升序（默认，
+  // 与历史行为逐字一致）。深搜时按近优解的典型 (length1, depth2) 分布
+  // 重排，使可能的命中点提前；集合不变，完备性与确定性不受影响。
+  length1Order: Int32Array | null = null;
 
   constructor() {
     for (let i = 0; i < 21; i++) {
@@ -1020,6 +1131,37 @@ export class M2PSearch {
     }
     for (let i = 0; i < MAX_PRE_MOVES; i++) this.preMoveCubes.push(identityCubie());
     this.preMoveCubes.push(identityCubie());
+  }
+
+  // Coord.setWithPrun 的扁平版：把根坐标写进 slot=depth+1，返回值与 setWithPrun 一致
+  fillRootFlat(cc: Cubie, depth: number): boolean {
+    const tw = getTwistSym(cc);
+    const fl = getFlipSym(cc);
+    const tsym = tw & 7;
+    const twist = tw >> 3;
+    let prun = prunAt(TwistFlipPrun, twist * 2048 + FlipS2RFF[fl ^ tsym]);
+    if (prun > depth) return false;
+    const fsym = fl & 7;
+    const flip = fl >> 3;
+    const slice = getUDSlice(cc);
+    prun = Math.max(prun, Math.max(
+      prunAt(UDSliceTwistPrun, twist * N_SLICE + SliceConjF[slice * 8 + tsym]),
+      prunAt(UDSliceFlipPrun, flip * N_SLICE + SliceConjF[slice * 8 + fsym])));
+    if (prun > depth) return false;
+    const pc = identityCubie();
+    cornConjugate(cc, 1, pc);
+    edgeConjugate(cc, 1, pc);
+    const twc = getTwistSym(pc);
+    const flc = getFlipSym(pc);
+    prun = Math.max(prun,
+      prunAt(TwistFlipPrun, (twc >> 3) * 2048 + FlipS2RFF[flc ^ (twc & 7)]));
+    const slot = depth + 1;
+    this.fSlice[slot] = slice;
+    this.fTwist[slot] = tw;
+    this.fFlip[slot] = fl;
+    this.fPrun[slot] = prun;
+    this.fTwc[slot] = twc; this.fFlc[slot] = flc;
+    return prun <= depth;
   }
 
   initSearch(): void {
@@ -1098,8 +1240,8 @@ export class M2PSearch {
       this.depth1 = this.length1 - this.preMoveLen;
       this.phase1Cubie[0] = copyCubie(cc);
       this.allowShorter = this.depth1 === MIN_P1LENGTH_PRE && this.preMoveLen !== 0;
-      if (this.nodeUD[this.depth1 + 1].setWithPrun(cc, this.depth1) &&
-          this.phase1(this.nodeUD[this.depth1 + 1], ssym, this.depth1, -1) === 0) {
+      if (this.fillRootFlat(cc, this.depth1) &&
+          this.phase1(ssym, this.depth1, -1) === 0) {
         return 0;
       }
     }
@@ -1123,7 +1265,11 @@ export class M2PSearch {
   }
 
   protected search(): number[] | null {
-    for (this.length1 = 0; this.length1 < this.solLen; this.length1++) {
+    for (let oi = 0; oi < this.solLen; oi++) {
+      this.length1 = this.length1Order !== null && oi < this.length1Order.length
+        ? this.length1Order[oi]
+        : oi;
+      if (this.length1 >= this.solLen) continue;
       this.maxDep2 = Math.min(MAX_DEPTH2, this.solLen - this.length1 - 1);
       for (this.urfIdx = 0; this.urfIdx < 6; this.urfIdx++) {
         if ((this.conjMask & (1 << this.urfIdx)) !== 0) continue;
@@ -1150,8 +1296,8 @@ export class M2PSearch {
     let p2esym = p2edge & 0xf;
     p2edge >>= 4;
     let p2mid = getMPerm(this.phase1Cubie[this.depth1]);
-    let edgei = getPermSymInv(p2edge, p2esym, false);
-    let corni = getPermSymInv(p2corn, p2csym, true);
+    let edgei = permSymInvF(p2edge, p2esym, false);
+    let corni = permSymInvF(p2corn, p2csym, true);
     const lastMove = this.depth1 === 0 ? -1 : this.move[this.depth1 - 1];
     const lastPre = this.preMoveLen === 0 ? -1 : this.preMoves[this.preMoveLen - 1];
     let ret = 0;
@@ -1167,27 +1313,27 @@ export class M2PSearch {
       if ((p2switch & 1) === 0 && this.depth1 > 0) {
         const m = STD2UD[((lastMove / 3) | 0) * 3 + 1];
         this.move[this.depth1 - 1] = UD2STD[m] * 2 - this.move[this.depth1 - 1];
-        p2mid = MPermMove[p2mid][m];
-        p2corn = CPermMove[p2corn][SymMoveUD[p2csym][m]];
-        p2csym = SymMult[p2corn & 0xf][p2csym];
+        p2mid = MPermMoveF[p2mid * 10 + m];
+        p2corn = CPermMoveF[p2corn * 10 + SymMoveUDF[p2csym * 18 + m]];
+        p2csym = SymMultF[(p2corn & 0xf) * 16 + p2csym];
         p2corn >>= 4;
-        p2edge = EPermMove[p2edge][SymMoveUD[p2esym][m]];
-        p2esym = SymMult[p2edge & 0xf][p2esym];
+        p2edge = EPermMoveF[p2edge * 10 + SymMoveUDF[p2esym * 18 + m]];
+        p2esym = SymMultF[(p2edge & 0xf) * 16 + p2esym];
         p2edge >>= 4;
         corni = getPermSymInv(p2corn, p2csym, true);
         edgei = getPermSymInv(p2edge, p2esym, false);
       } else if (this.preMoveLen > 0) {
         const m = STD2UD[((lastPre / 3) | 0) * 3 + 1];
         this.preMoves[this.preMoveLen - 1] = UD2STD[m] * 2 - this.preMoves[this.preMoveLen - 1];
-        p2mid = MPermInv[MPermMove[MPermInv[p2mid]][m]];
-        p2corn = CPermMove[corni >> 4][SymMoveUD[corni & 0xf][m]];
-        corni = (p2corn & ~0xf) | SymMult[p2corn & 0xf][corni & 0xf];
-        p2corn = getPermSymInv(corni >> 4, corni & 0xf, true);
+        p2mid = MPermInv[MPermMoveF[MPermInv[p2mid] * 10 + m]];
+        p2corn = CPermMoveF[(corni >> 4) * 10 + SymMoveUDF[(corni & 0xf) * 18 + m]];
+        corni = (p2corn & ~0xf) | SymMultF[(p2corn & 0xf) * 16 + (corni & 0xf)];
+        p2corn = permSymInvF(corni >> 4, corni & 0xf, true);
         p2csym = p2corn & 0xf;
         p2corn >>= 4;
-        p2edge = EPermMove[edgei >> 4][SymMoveUD[edgei & 0xf][m]];
-        edgei = (p2edge & ~0xf) | SymMult[p2edge & 0xf][edgei & 0xf];
-        p2edge = getPermSymInv(edgei >> 4, edgei & 0xf, false);
+        p2edge = EPermMoveF[(edgei >> 4) * 10 + SymMoveUDF[(edgei & 0xf) * 18 + m]];
+        edgei = (p2edge & ~0xf) | SymMultF[(p2edge & 0xf) * 16 + (edgei & 0xf)];
+        p2edge = permSymInvF(edgei >> 4, edgei & 0xf, false);
         p2esym = p2edge & 0xf;
         p2edge >>= 4;
       }
@@ -1199,10 +1345,10 @@ export class M2PSearch {
 
   protected initPhase2(p2corn: number, p2csym: number, p2edge: number, p2esym: number, p2mid: number, edgei: number, corni: number): number {
     const prun = Math.max(
-      getPruning(EPermCCombPPrun, (edgei >> 4) * N_COMB + CCombPConj[Perm2CombP[corni >> 4] & 0xff][SymMultInv[edgei & 0xf][corni & 0xf]]),
+      prunAt(EPermCCombPPrun, (edgei >> 4) * N_COMB + CCombPConjF[(Perm2CombPF[corni >> 4] & 0xff) * 16 + SymMultInvF[(edgei & 0xf) * 16 + (corni & 0xf)]]),
       Math.max(
-        getPruning(EPermCCombPPrun, p2edge * N_COMB + CCombPConj[Perm2CombP[p2corn] & 0xff][SymMultInv[p2esym][p2csym]]),
-        getPruning(MCPermPrun, p2corn * N_MPERM + MPermConj[p2mid][p2csym])));
+        prunAt(EPermCCombPPrun, p2edge * N_COMB + CCombPConjF[(Perm2CombPF[p2corn] & 0xff) * 16 + SymMultInvF[p2esym * 16 + p2csym]]),
+        prunAt(MCPermPrun, p2corn * N_MPERM + MPermConjF[p2mid * 16 + p2csym])));
     if (prun > this.maxDep2) return prun - this.maxDep2;
     let depth2: number;
     for (depth2 = this.maxDep2; depth2 >= prun; depth2--) {
@@ -1223,10 +1369,13 @@ export class M2PSearch {
     return 1;
   }
 
-  protected phase1(node: Coord, ssym: number, maxl: number, lm: number): number {
+  // 扁平热路径版 phase1：遍历顺序、剪枝门控、回溯语义与 Coord 版逐行等价。
+  // 父状态在 slot=maxl+1，子状态写 slot=maxl；父字段先提升为局部变量。
+  protected phase1(ssym: number, maxl: number, lm: number): number {
     this.nodes++;
     if (this.nodeLimit > 0 && this.nodes > this.nodeLimit) throw new Error("nodeLimit");
-    if (node.prun === 0 && maxl < 5) {
+    const slot = maxl + 1;
+    if (this.fPrun[slot] === 0 && maxl < 5) {
       if (this.allowShorter || maxl === 0) {
         this.depth1 -= maxl;
         const ret = this.initPhase2Pre();
@@ -1236,21 +1385,60 @@ export class M2PSearch {
         return 1;
       }
     }
-    const skipMoves = SkipMovesTable[ssym];
+    const pSlice = this.fSlice[slot];
+    const pTwistP = this.fTwist[slot];
+    const pFlipP = this.fFlip[slot];
+    const pTwc = this.fTwc[slot];
+    const pFlc = this.fFlc[slot];
+    const slBase = pSlice * 18;
+    const twBase = pTwistP * 18;
+    const flBase = pFlipP * 18;
+    const twcBase = pTwc * 18;
+    const flcBase = pFlc * 18;
+    const pTsym = pTwistP & 7;
+    const pFsym = pFlipP & 7;
+    const skipMoves = SkipMovesF[ssym];
     for (let axis = 0; axis < 18; axis += 3) {
       if (axis === lm || axis === lm - 9) continue;
       for (let power = 0; power < 3; power++) {
         const m = axis + power;
         if (skipMoves !== 0 && (skipMoves & (1 << m)) !== 0) continue;
-        let prun = this.nodeUD[maxl].doMovePrun(node, m);
+        // doMovePrun 等价展开（父 slot -> 子 slot maxl）；剪枝按 ST->SF->TF 顺序早退：
+        // 任一项 > maxl 则 max 必 > maxl（break），三项算完才有 == maxl 的 continue 判定，
+        // 与原版先算 max 再比较的决策逐项一致。子坐标的 sym 已按 ^parentSym 折回，
+        // 与 Coord 版 (packedMove & 7) ^ parentSym 逐项相同。
+        const slice1 = SliceMoveF[slBase + m];
+        const tw1 = TwistTransF[twBase + m];
+        const tsym1 = (tw1 & 7) ^ pTsym;
+        const twist1 = tw1 >> 3;
+        const scBase = slice1 * 8;
+        let prun = SliceTwistPrunB[twist1 * N_SLICE + SliceConjF[scBase + tsym1]];
         if (prun > maxl) break;
-        else if (prun === maxl) continue;
-        prun = this.nodeUD[maxl].doMovePrunConj(node, m);
-        if (prun > maxl) break;
-        else if (prun === maxl) continue;
+        const fl1 = FlipTransF[flBase + m];
+        const fsym1 = (fl1 & 7) ^ pFsym;
+        const flip1 = fl1 >> 3;
+        const prunSF = SliceFlipPrunB[flip1 * N_SLICE + SliceConjF[scBase + fsym1]];
+        if (prunSF > maxl) break;
+        if (prunSF > prun) prun = prunSF;
+        const prunTF = TwistFlipPrunB[twist1 * 2048 + FlipS2RFF[(flip1 << 3) | (fsym1 ^ tsym1)]];
+        if (prunTF > maxl) break;
+        if (prunTF > prun) prun = prunTF;
+        if (prun === maxl) continue;
+        // doMovePrunConj 等价展开（父的打包共轭坐标，一级转移表）
+        const flc1 = ConjFlipTransF[flcBase + m];
+        const twc1 = ConjTwistTransF[twcBase + m];
+        const prunC = TwistFlipPrunB[(twc1 >> 3) * 2048 + FlipS2RFF[flc1 ^ (twc1 & 7)]];
+        if (prunC > maxl) break;
+        else if (prunC === maxl) continue;
+        // 接受：写子 slot（twist/flip 存打包值）
+        this.fSlice[maxl] = slice1;
+        this.fTwist[maxl] = (twist1 << 3) | tsym1;
+        this.fFlip[maxl] = (flip1 << 3) | fsym1;
+        this.fPrun[maxl] = prun;
+        this.fTwc[maxl] = twc1; this.fFlc[maxl] = flc1;
         this.move[this.depth1 - maxl] = m;
         this.valid1 = Math.min(this.valid1, this.depth1 - maxl);
-        const ret = this.phase1(this.nodeUD[maxl], ssym & MoveCubeSymLow[m], maxl - 1, axis);
+        const ret = this.phase1(ssym & MoveCubeSymLowF[m], maxl - 1, axis);
         if (ret === 0) return 0;
         else if (ret >= 2) break;
       }
@@ -1333,17 +1521,17 @@ export class M2PSearch {
         m += (0x42 >> m) & 3;
         continue;
       }
-      const midx = MPermMove[mid][m];
-      const cornx0 = CPermMove[corn][SymMoveUD[csym][m]];
-      const csymx = SymMult[cornx0 & 0xf][csym];
+      const midx = MPermMoveF[mid * 10 + m];
+      const cornx0 = CPermMoveF[corn * 10 + SymMoveUDF[csym * 18 + m]];
+      const csymx = SymMultF[(cornx0 & 0xf) * 16 + csym];
       const cornx = cornx0 >> 4;
-      const edgex0 = EPermMove[edge][SymMoveUD[esym][m]];
-      const esymx = SymMult[edgex0 & 0xf][esym];
+      const edgex0 = EPermMoveF[edge * 10 + SymMoveUDF[esym * 18 + m]];
+      const esymx = SymMultF[(edgex0 & 0xf) * 16 + esym];
       const edgex = edgex0 >> 4;
-      const edgei = getPermSymInv(edgex, esymx, false);
-      const corni = getPermSymInv(cornx, csymx, true);
-      let prun = getPruning(EPermCCombPPrun,
-        (edgei >> 4) * N_COMB + CCombPConj[Perm2CombP[corni >> 4] & 0xff][SymMultInv[edgei & 0xf][corni & 0xf]]);
+      const edgei = permSymInvF(edgex, esymx, false);
+      const corni = permSymInvF(cornx, csymx, true);
+      let prun = prunAt(EPermCCombPPrun,
+        (edgei >> 4) * N_COMB + CCombPConjF[(Perm2CombPF[corni >> 4] & 0xff) * 16 + SymMultInvF[(edgei & 0xf) * 16 + (corni & 0xf)]]);
       if (prun > maxl + 1) {
         return maxl - prun + 1;
       } else if (prun >= maxl) {
@@ -1351,8 +1539,8 @@ export class M2PSearch {
         continue;
       }
       prun = Math.max(
-        getPruning(MCPermPrun, cornx * N_MPERM + MPermConj[midx][csymx]),
-        getPruning(EPermCCombPPrun, edgex * N_COMB + CCombPConj[Perm2CombP[cornx] & 0xff][SymMultInv[esymx][csymx]]));
+        prunAt(MCPermPrun, cornx * N_MPERM + MPermConjF[midx * 16 + csymx]),
+        prunAt(EPermCCombPPrun, edgex * N_COMB + CCombPConjF[(Perm2CombPF[cornx] & 0xff) * 16 + SymMultInvF[esymx * 16 + csymx]]));
       if (prun >= maxl) {
         m += ((0x42 >> m) & 3) & (maxl - prun);
         continue;

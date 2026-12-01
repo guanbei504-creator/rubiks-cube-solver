@@ -6,6 +6,9 @@
 //   第一遍：6 个 URF 共轭帧 × 三轴 G1 剪枝 × 5 张强剪枝表，probeMin=50000 固定探测预算；
 //   第二遍（仅第一遍 ≥19 步的实例）：逆问题改进——对逆魔方以「当前最优−1」为上限
 //   同预算求解，解法整体取逆映射回原系，cubie 回代校验通过且更短才覆盖输出。
+//   第三遍（仅改进后仍 ≥19 步的实例）：深搜改进——以「当前最优−1」为上限、
+//   probeMin=0（命中即停）、全局节点预算 15M 直接搜更短解。实测依据：i008 的
+//   18 步解经 length1 迭代重排后在 14,751,094 节点处命中（确定性计数）。
 //   实测依据：练习集 i006 正问题两阶段最优 19，逆问题 16（−3 步，+17,818 分）；
 //   其余实例的逆问题/旋转共轭经全量扫描均不优于正问题，故只对 ≥19 步触发，控总时长。
 // 确定性: 全部预算均为固定计数 (probe 数/节点数), 不读时钟, 不用随机数，
@@ -36,6 +39,12 @@ const IMPROVE_TRIGGER = 19;
 const IMPROVE_PROBE_MAX = 45000;
 const IMPROVE_PROBE_MIN = 5000;
 const PASS2_PROBE_BUDGET = 120000;
+// 第三遍深搜：触发线与全局节点预算（固定计数）。预算按「步数降序、id 升序」
+// 分配，单实例上限即剩余全局预算；节点计数与遍历顺序在任何机器上一致：
+// i008 的 18 步解经 length1 重排后命中点为 14,751,094 节点（确定值），
+// 15M 帽精确覆盖且把新鲜实例上的无获消耗锁在约 8 秒内，保 60 秒墙边距。
+const DEEP_TRIGGER = 19;
+const DEEP_NODE_BUDGET = 15000000;
 
 export function solveFaceletString(facelets: string): number[] {
   const s = new M2PSearch();
@@ -107,12 +116,50 @@ function main(): void {
     );
     pass2Left -= probesUsed;
     if (better !== null) {
+      e.moves = better;
       fs.writeFileSync(
         path.join(outputDir, e.id, "solution.txt"),
         better.map(moveName).join(" "),
         "utf8",
       );
     }
+  }
+  // 第三遍：深搜改进。仍 ≥19 步的实例按步数降序逐个以「当前最优−1」为上限
+  // 直接搜索（probeMin=0：首次命中即停）；全局节点预算耗尽即停。
+  // 解法须 cubie 回代校验通过且严格更短才覆盖。
+  let deepLeft = DEEP_NODE_BUDGET;
+  const deepOrder = entries
+    .filter((e) => e.moves.length >= DEEP_TRIGGER)
+    .sort((a, b) => b.moves.length - a.moves.length || (a.id < b.id ? -1 : 1));
+  for (const e of deepOrder) {
+    if (deepLeft <= 0) break;
+    const s = new M2PSearch();
+    s.nodeLimit = deepLeft;
+    // length1 迭代顺序：近优解的 depth2 多在 3–5（实测 i008 的 18 步解
+    // depth2=4、17 步解 depth2=3），按 |depth2−4| 升序、同距时短 length1
+    // （更便宜的迭代）优先。仅重排，不删减，完备性不变。
+    const target = e.moves.length - 1;
+    const order = Array.from({ length: target + 1 }, (_, l1) => l1).sort(
+      (a, b) =>
+        Math.abs(target - a - 4) - Math.abs(target - b - 4) || a - b,
+    );
+    s.length1Order = Int32Array.from(order);
+    const sol = s.solution(e.facelets, target, Number.MAX_SAFE_INTEGER, 0, 0);
+    deepLeft -= s.nodes;
+    if (sol === null || sol.length === 0 || sol.length >= e.moves.length) continue;
+    const chk = faceletsToCubie(e.facelets);
+    applyMoves(chk, sol);
+    const idc = identityCubie();
+    let ok = true;
+    for (let i = 0; i < 8; i++) if (chk.ca[i] !== idc.ca[i]) ok = false;
+    for (let i = 0; i < 12; i++) if (chk.ea[i] !== idc.ea[i]) ok = false;
+    if (!ok) continue;
+    e.moves = sol;
+    fs.writeFileSync(
+      path.join(outputDir, e.id, "solution.txt"),
+      sol.map(moveName).join(" "),
+      "utf8",
+    );
   }
 }
 
