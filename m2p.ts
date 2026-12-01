@@ -306,6 +306,23 @@ export function faceletsToCubie(f: string): Cubie {
   }
   return cc;
 }
+// cubie -> facelet 串（faceletsToCubie 的逆映射；用于构造逆问题等派生位置）
+export function cubieToFacelets(c: Cubie): string {
+  const f = new Array(54).fill("");
+  for (let k = 0; k < 6; k++) f[4 + 9 * k] = FACE_NAMES[k];
+  for (let i = 0; i < 8; i++) {
+    const j = c.ca[i] & 7, o = c.ca[i] >> 3;
+    f[CORNER_FACELET[i][o]] = FACE_NAMES[(CORNER_FACELET[j][0] / 9) | 0];
+    f[CORNER_FACELET[i][(o + 1) % 3]] = FACE_NAMES[(CORNER_FACELET[j][1] / 9) | 0];
+    f[CORNER_FACELET[i][(o + 2) % 3]] = FACE_NAMES[(CORNER_FACELET[j][2] / 9) | 0];
+  }
+  for (let i = 0; i < 12; i++) {
+    const j = c.ea[i] >> 1, b = c.ea[i] & 1;
+    f[EDGE_FACELET[i][0]] = FACE_NAMES[(EDGE_FACELET[j][b] / 9) | 0];
+    f[EDGE_FACELET[i][1]] = FACE_NAMES[(EDGE_FACELET[j][1 - b] / 9) | 0];
+  }
+  return f.join("");
+}
 export function verifyCubie(c: Cubie): number {
   let sum = 0;
   let edgeMask = 0;
@@ -378,6 +395,11 @@ function initMove(): void {
 // ---------------- 对称群 ----------------
 export const CubeSym: Cubie[] = new Array(16);
 export const MoveCubeSym: bigint[] = new Array(18).fill(0n);
+// 性能等价表示：生产搜索路径中 ssym 恒被掩到低 16 位（见 search() 的入口掩码），
+// 故另存一份 number 版掩码与「跳步集合」预计算表，热循环里免去 BigInt 运算；
+// 与 BigInt 版逐位等价（验收：改前改后输出逐字节相同）。phase1opt 仍用 BigInt 版。
+export const MoveCubeSymLow: number[] = new Array(18).fill(0);
+export const SkipMovesTable: number[] = new Array(65536).fill(0);
 export const FirstMoveSym: number[] = new Array(48).fill(0);
 export const SymMult: number[][] = [];
 export const SymMultInv: number[][] = [];
@@ -499,11 +521,18 @@ function initSym(): void {
   }
   for (let i = 0; i < 18; i++) {
     MoveCubeSym[i] = selfSymmetry(MoveCube[i]);
+    MoveCubeSymLow[i] = Number(MoveCubeSym[i] & 0xffffn);
     let j = i;
     for (let s = 0; s < 48; s++) {
       if (SymMove[s % 16][j] < i) FirstMoveSym[s] |= 1 << i;
       if (s % 16 === 15) j = URFMOVE[2][j];
     }
+  }
+  // SkipMovesTable[v] = getSkipMoves(BigInt(v)) 的等价预计算（bit i≥1 置位 → 并入 FirstMoveSym[i]）
+  for (let v = 1; v < 65536; v++) {
+    const b = v & -v;
+    const i = 31 - Math.clz32(b);
+    SkipMovesTable[v] = SkipMovesTable[v ^ b] | (i >= 1 ? FirstMoveSym[i] : 0);
   }
 }
 // coord: 0=flip, 1=twist, 2=eperm；返回类别数
@@ -953,6 +982,7 @@ export class M2PSearch {
   nodeRL: Coord[] = [];
   nodeFB: Coord[] = [];
   selfSym = 0n;
+  selfSymLow = 0;
   conjMask = 0;
   urfIdx = 0;
   length1 = 0;
@@ -999,6 +1029,7 @@ export class M2PSearch {
     if (((this.selfSym >> 32n) & 0xffffn) !== 0n) this.conjMask |= 0x24;
     if (((this.selfSym >> 48n) & 0xffffn) !== 0n) this.conjMask |= 0x38;
     this.selfSym &= 0xffffffffffffn;
+    this.selfSymLow = Number(this.selfSym & 0xffffn);
     this.maxPreMoves = this.conjMask > 7 ? 0 : MAX_PRE_MOVES;
     const work = copyCubie(this.cc);
     for (let i = 0; i < 6; i++) {
@@ -1061,7 +1092,7 @@ export class M2PSearch {
     return this.searchopt();
   }
 
-  protected phase1PreMoves(maxl: number, lm: number, cc: Cubie, ssym: bigint): number {
+  protected phase1PreMoves(maxl: number, lm: number, cc: Cubie, ssym: number): number {
     this.preMoveLen = this.maxPreMoves - maxl;
     if (this.preMoveLen === 0 || (((0x36fb7 >> lm) & 1) === 0)) {
       this.depth1 = this.length1 - this.preMoveLen;
@@ -1073,7 +1104,7 @@ export class M2PSearch {
       }
     }
     if (maxl === 0 || this.preMoveLen + MIN_P1LENGTH_PRE >= this.length1) return 1;
-    let skipMoves = getSkipMoves(ssym);
+    let skipMoves = SkipMovesTable[ssym];
     if (maxl === 1 || this.preMoveLen + 1 + MIN_P1LENGTH_PRE >= this.length1) skipMoves |= 0x36fb7;
     lm = ((lm / 3) | 0) * 3;
     for (let m = 0; m < 18; m++) {
@@ -1085,7 +1116,7 @@ export class M2PSearch {
       cornMult(MoveCube[m], cc, this.preMoveCubes[maxl]);
       edgeMult(MoveCube[m], cc, this.preMoveCubes[maxl]);
       this.preMoves[this.maxPreMoves - maxl] = m;
-      const ret = this.phase1PreMoves(maxl - 1, m, this.preMoveCubes[maxl], ssym & MoveCubeSym[m]);
+      const ret = this.phase1PreMoves(maxl - 1, m, this.preMoveCubes[maxl], ssym & MoveCubeSymLow[m]);
       if (ret === 0) return 0;
     }
     return 1;
@@ -1096,7 +1127,7 @@ export class M2PSearch {
       this.maxDep2 = Math.min(MAX_DEPTH2, this.solLen - this.length1 - 1);
       for (this.urfIdx = 0; this.urfIdx < 6; this.urfIdx++) {
         if ((this.conjMask & (1 << this.urfIdx)) !== 0) continue;
-        if (this.phase1PreMoves(this.maxPreMoves, -30, this.urfCubieCube[this.urfIdx], this.selfSym & 0xffffn) === 0) {
+        if (this.phase1PreMoves(this.maxPreMoves, -30, this.urfCubieCube[this.urfIdx], this.selfSymLow) === 0) {
           return this.curSolution === null ? null : this.curSolution.toMoves();
         }
       }
@@ -1192,7 +1223,7 @@ export class M2PSearch {
     return 1;
   }
 
-  protected phase1(node: Coord, ssym: bigint, maxl: number, lm: number): number {
+  protected phase1(node: Coord, ssym: number, maxl: number, lm: number): number {
     this.nodes++;
     if (this.nodeLimit > 0 && this.nodes > this.nodeLimit) throw new Error("nodeLimit");
     if (node.prun === 0 && maxl < 5) {
@@ -1205,7 +1236,7 @@ export class M2PSearch {
         return 1;
       }
     }
-    const skipMoves = getSkipMoves(ssym);
+    const skipMoves = SkipMovesTable[ssym];
     for (let axis = 0; axis < 18; axis += 3) {
       if (axis === lm || axis === lm - 9) continue;
       for (let power = 0; power < 3; power++) {
@@ -1219,7 +1250,7 @@ export class M2PSearch {
         else if (prun === maxl) continue;
         this.move[this.depth1 - maxl] = m;
         this.valid1 = Math.min(this.valid1, this.depth1 - maxl);
-        const ret = this.phase1(this.nodeUD[maxl], ssym & MoveCubeSym[m], maxl - 1, axis);
+        const ret = this.phase1(this.nodeUD[maxl], ssym & MoveCubeSymLow[m], maxl - 1, axis);
         if (ret === 0) return 0;
         else if (ret >= 2) break;
       }
